@@ -5,7 +5,7 @@ const fmt=s=>esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
 const lbl=d=>d>=30?Math.round(d/30)+'mo':d+'d';
 const hid=(s,q)=>{const t=s+'|'+q.toLowerCase().replace(/\s+/g,' ').trim();let a=5381,b=52711;for(const c of t){a=(a*33^c.charCodeAt(0))>>>0;b=(b*31+c.charCodeAt(0))>>>0}return a.toString(36)+b.toString(36)};
 /* ---------- storage (IndexedDB) ---------- */
-let hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
+let prac=false,hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
 const open=()=>new Promise((res,rej)=>{const r=indexedDB.open(C.DB,1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('cards',{keyPath:'id'});d.createObjectStore('log',{autoIncrement:true});d.createObjectStore('kv')};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
 const st=(s,m='readonly')=>db.transaction(s,m).objectStore(s);
 const p=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
@@ -18,11 +18,12 @@ function next(c,r){let{ease,iv,reps}=c;
  else if(reps==1)iv=[0,0,2,4,6][r];
  else iv=Math.max(c.iv+1,Math.round(iv*(r==2?1.2:r==3?ease:ease*1.3)));
  return{ease:Math.max(1.3,ease+(r==2?-.15:r==4?.15:0)),iv,reps:reps+1}}
-function build(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur&&(!chf||c.ch==chf));
+function build(d){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur&&(!d||c.ch==d));
  const rev=s.filter(c=>c.first!=null&&c.due<=t).sort((a,b)=>a.due-b.due);
  const done=s.filter(c=>c.first===t).length;
  return[...rev,...s.filter(c=>c.first==null).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq).slice(0,Math.max(0,npd-done))]}
-async function rate(r){const c=Q[0],n=next(c,r),t=day();
+async function rate(r){if(prac){const k=Q.shift();if(r==1)Q.splice(Math.min(3,Q.length),0,k);shown=hintOn=xOn=false;show();return}
+ const c=Q[0],n=next(c,r),t=day();
  Object.assign(c,{ease:n.ease,iv:n.iv,reps:n.reps,due:t+n.iv,last:t,upd:Date.now()});
  if(n.lapse)c.lapses++;if(c.first==null)c.first=t;
  await put('cards',c);await put('log',{t:Date.now(),id:c.id,r,d:t});days.add(t);
@@ -31,25 +32,28 @@ async function rate(r){const c=Q[0],n=next(c,r),t=day();
 function go(t){tab=t;['home','browse','backup'].forEach(x=>$('#n-'+x).classList.toggle('on',x==t));({home,browse,backup}[t])()}
 function subjSel(id,sel,fn=''){return`<select id="${id}" ${fn}>${subjects.map(s=>`<option ${s==sel?'selected':''}>${esc(s)}</option>`).join('')}</select>`}
 function streak(){let t=day(),n=0;if(!days.has(t))t--;while(days.has(t)){n++;t--}return n}
-function home(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur),chs=[...new Set(s.map(c=>c.ch).filter(Boolean))],b=build();
- const dueN=b.filter(c=>c.first!=null).length,newN=b.length-dueN;
- const old=lastbk&&Date.now()-lastbk<6048e5;
+function home(){const s=cards.filter(c=>!c.gone&&c.subj==cur),decks=[...new Set(s.map(c=>c.ch).filter(Boolean))];
+ if(!decks.includes(chf))chf=decks[0]||'';
+ const tm=n=>Math.max(1,Math.round(n*(C.SEC_PER_CARD||20)/60))+' min',b=build(''),dueN=b.filter(c=>c.first!=null).length,newN=b.length-dueN,dk=s.filter(c=>c.ch==chf),bd=build(chf),
+ old=lastbk&&Date.now()-lastbk<6048e5;
  $('#v').innerHTML=`<h1>${esc(C.TITLE)}</h1><div class="row"><button class="b s" onclick="sync()">Sync decks</button><small>${esc(syncMsg)}</small></div>
  ${cards.length&&!old?`<div class="card warn"><b>Back up your schedule</b><br><small>${lastbk?'Last backup was '+Math.floor((Date.now()-lastbk)/864e5)+' days ago.':'You have not saved a backup yet.'}</small><br><button class="b s" style="margin-top:8px" onclick="exportBk()">Back up now</button></div>`:''}
- <div class="row">${subjSel('sj',cur,'onchange="setSubj(this.value)"')}<button class="b s" style="flex:0" onclick="addSubj()">+ Subject</button></div>
- <select onchange="chf=this.value;home()"><option value="">All chapters</option>${chs.map(c=>`<option ${c==chf?'selected':''}>${esc(c)}</option>`).join('')}</select>
- <div class="card row"><div><div class="stat">${dueN}</div><small>to review</small></div><div><div class="stat">${newN}</div><small>new today</small></div><div><div class="stat">${streak()}</div><small>day streak</small></div></div>
- ${b.length?`<button class="b w" onclick="study()">Start studying</button>`:`<p class="mut">${s.length?'All done for today. Come back tomorrow.':'No cards yet. Press Sync decks to load your Excel files.'}</p>`}
+ ${subjSel('sj',cur,'onchange="setSubj(this.value)"')}
+ <div class="card"><b>Today's schedule</b><div class="row" style="margin-top:6px"><div><div class="stat">${dueN}</div><small>to review</small></div><div><div class="stat">${newN}</div><small>new</small></div><div><div class="stat">${streak()}</div><small>day streak</small></div></div>
+ ${b.length?`<p>${b.length} cards · about ${tm(b.length)}</p><button class="b w" onclick="study('a')">Start today's schedule</button>`:`<p class="mut">${s.length?'All done for today.':'No cards yet. Press Sync decks to load your Excel files.'}</p>`}</div>
+ ${decks.length?`<div class="card"><b>Revise one deck</b><select onchange="chf=this.value;home()">${decks.map(d=>`<option ${d==chf?'selected':''}>${esc(d)}</option>`).join('')}</select>
+ <p class="mut">${dk.length} cards in this deck · ${bd.length} due or new today${bd.length?' (about '+tm(bd.length)+')':''}</p>
+ <button class="b w" onclick="study('d')" ${bd.length?'':'disabled'}>Due today in this deck</button>
+ <button class="b s w" onclick="study('p')">Practice all ${dk.length} cards · about ${tm(dk.length)}</button><small>Practice does not change your schedule.</small></div>`:''}
  <p class="mut">${s.length} cards in this subject · ${s.filter(c=>c.iv>=21).length} well learned</p>`}
 async function setSubj(v){cur=v;chf='';await put('kv',v,'cur');home()}
-async function addSubj(){const n=(prompt('New subject name')||'').trim();if(!n||subjects.includes(n))return;subjects.push(n);await put('kv',subjects,'subjects');setSubj(n)}
-function study(){Q=build();shown=hintOn=xOn=false;tab='study';show()}
+function study(m){prac=m=='p';Q=prac?cards.filter(c=>!c.gone&&c.subj==cur&&c.ch==chf).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq):build(m=='d'?chf:'');shown=hintOn=xOn=false;tab='study';show()}
 function show(){if(!Q.length){$('#v').innerHTML=`<div class="card"><h2>Session complete</h2><p>No more cards due right now.</p><button class="b w" onclick="go('home')">Back to Today</button></div>`;return}
  const c=Q[0];
- $('#v').innerHTML=`<small>${Q.length} left${c.ch?' · '+esc(c.ch):''}</small><div class="card big" onclick="rev()">${fmt(c.q)}${shown?`<hr>${fmt(c.a)}`:'<p class="mut">Tap to show the answer</p>'}</div>
+ $('#v').innerHTML=`<small>${prac?'Practice · ':''}${Q.length} left${c.ch?' · '+esc(c.ch):''}</small><div class="card big" onclick="rev()">${fmt(c.q)}${shown?`<hr>${fmt(c.a)}`:'<p class="mut">Tap to show the answer</p>'}</div>
  ${!shown&&c.h?`<button class="b s w" onclick="hintOn=true;show()">Hint</button>`:''}
  ${shown&&(c.x||c.r)?`<button class="b s w" onclick="xOn=!xOn;show()">${xOn?'Hide':'Show'} explanation</button>${xOn?`<div class="card">${fmt(c.x||'')}${c.r?`<p class="mut">Reference: ${esc(c.r)}</p>`:''}</div>`:''}`:''}
- ${shown?`<div class="rt">${[1,2,3,4].map(r=>`<button class="b r${r}" onclick="rate(${r})">${['Again','Hard','Good','Easy'][r-1]}<small>${r==1?'soon':lbl(next(c,r).iv)}</small></button>`).join('')}</div>`:`<button class="b w" onclick="rev()">Show answer</button>`}
+ ${shown?`<div class="rt" ${prac?'style="grid-template-columns:1fr 1fr"':''}>${(prac?[1,3]:[1,2,3,4]).map(r=>`<button class="b r${r}" onclick="rate(${r})">${prac&&r==3?'Got it':['Again','Hard','Good','Easy'][r-1]}<small>${prac?'practice':r==1?'soon':lbl(next(c,r).iv)}</small></button>`).join('')}</div>`:`<button class="b w" onclick="rev()">Show answer</button>`}
  <button class="b s w" onclick="go('home')">End session</button>
  ${hintOn&&c.h&&!shown?`<div class="sheet" onclick="hintOn=false;show()"><b>Hint</b><div>${fmt(c.h)}</div><small>Tap to close</small></div>`:''}`}
 function rev(){if(!shown){shown=true;show()}}
@@ -57,57 +61,6 @@ addEventListener('keydown',e=>{if(tab!='study'||!Q.length)return;if(e.key==' '||
 function browse(){$('#v').innerHTML=`<h2>Cards · ${esc(cur)}</h2><small>Read-only. Change cards in your Excel file, then press Sync decks.</small><input id="sq" placeholder="Search question, answer or chapter" oninput="list(this.value)"><div id="bl"></div>`;list('')}
 function list(f){const s=cards.filter(c=>!c.gone&&c.subj==cur&&(c.q+c.a+c.ch).toLowerCase().includes(f.toLowerCase())),t=day();
  $('#bl').innerHTML=`<small>${s.length} cards${s.length>60?' (showing 60)':''}</small>`+s.slice(0,60).map(c=>`<div class="card"><small>${c.sno?'S.No '+c.sno+' · ':''}${esc(c.ch||'No chapter')} · ${c.first==null?'new':c.due<=t?'due now':'due in '+lbl(c.due-t)}</small><div>${fmt(c.q)}</div><small>${esc(c.a.slice(0,90).replace(/\*\*/g,''))}</small></div>`).join('')}
-async function edit(id){const c=cards.find(x=>x.id==id),q=prompt('Question',c.q);if(q==null)return;const a=prompt('Answer',c.a);if(a==null)return;Object.assign(c,{q:q.trim(),a:a.trim(),upd:Date.now()});await put('cards',c);list($('#sq').value)}
-async function rm(id){if(!confirm('Delete this card and its schedule?'))return;await del('cards',id);cards=cards.filter(c=>c.id!=id);list($('#sq').value)}
-/* ---------- add & import ---------- */
-function add(){$('#v').innerHTML=`<h2>Add cards</h2>
- <div class="card"><b>Import from Word, Excel or CSV</b><br><small>Excel/CSV: columns Chapter, Question, Answer. Word: headings = chapters; Q:/A: lines, or a 2-column table (Question | Answer).</small>
- <input type="file" accept=".xlsx,.xls,.csv,.docx,.txt" onchange="loadFile(this.files[0])">
- <button class="b s" onclick="tmpl()">Download Excel template</button></div>
- <div class="card"><b>Paste text</b><br><small>One card per line as Question :: Answer. Lines starting with # set the chapter.</small>
- <textarea id="pt" rows="4"></textarea><button class="b s" onclick="preview(toCards(textItems($('#pt').value),''))">Preview</button></div>
- <div id="pv"></div>
- <div class="card"><b>Add one card</b><input id="m1" placeholder="Chapter (optional)"><textarea id="m2" rows="2" placeholder="Question"></textarea><textarea id="m3" rows="2" placeholder="Answer"></textarea>
- <button class="b" onclick="addOne()">Save card</button></div>`}
-function tmpl(){const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Chapter','Question','Answer'],['Residential Status','When is an individual resident in India?','Stay of 182 days or more in the previous year, or 60 days or more in the previous year plus 365 days or more in the 4 preceding years (subject to exceptions).'],['Capital Gains','Which section defines "transfer"?','Section 2(47).']]),'Cards');XLSX.writeFile(wb,'flashcards-template.xlsx')}
-function fromRows(r,sh){if(!r.length)return[];const H=r[0].map(x=>String(x||'').trim()),f=re=>H.findIndex(x=>re.test(x));
- let ci=f(/^(chapter|topic|unit|section|heading)/i),qi=f(/^(q|front|question|term)/i),ai=f(/^(a|back|answer|ans|definition)/i),s=1;
- if(qi<0||ai<0){s=0;[ci,qi,ai]=r[0].length>2?[0,1,2]:[-1,0,1]}
- return r.slice(s).map(x=>({ch:String((ci>=0&&x[ci])||sh).trim(),q:String(x[qi]||'').trim(),a:String(x[ai]||'').trim()})).filter(x=>x.q&&x.a)}
-function htmlItems(h){const d=new DOMParser().parseFromString(h,'text/html'),o=[];
- const tx=e=>{const c=e.cloneNode(true);c.querySelectorAll('strong,b').forEach(b=>b.replaceWith('**'+b.textContent+'**'));c.querySelectorAll('br').forEach(b=>b.replaceWith('\n'));c.querySelectorAll('p,li').forEach(x=>x.append('\n'));return c.textContent.trim()};
- for(const e of d.body.children){const g=e.tagName;
-  if(/^H\d/.test(g))o.push({h:tx(e)});
-  else if(g=='TABLE')e.querySelectorAll('tr').forEach(r=>o.push({row:[...r.cells].map(tx)}));
-  else if(/^[UO]L$/.test(g))e.querySelectorAll('li').forEach(l=>o.push({t:tx(l)}));
-  else if(tx(e))o.push({t:tx(e)})}
- return o}
-const textItems=s=>s.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(l=>/^#+\s/.test(l)?{h:l.replace(/^#+\s*/,'')}:{t:l});
-function toCards(items,ch0){const out=[];let ch=ch0,cur=null;const push=()=>{if(cur&&cur.q&&cur.a)out.push(cur);cur=null};
- for(const it of items){
-  if(it.h){push();ch=it.h;continue}
-  if(it.row){push();const[x,y,z]=it.row;if(x&&y&&!/^(q|question|front)$/i.test(x.trim()))out.push({ch:z||ch,q:x,a:y});continue}
-  const t=it.t;let m;
-  if(m=t.match(/^Q\s*\d*\s*[:.)-]\s*(.*)/i)){push();cur={ch,q:m[1],a:'',m:'q'}}
-  else if(m=t.match(/^A\s*\d*\s*[:.)-]\s*(.*)/i)){if(cur){cur.a=m[1];cur.m='a'}}
-  else if(!cur&&t.includes('::')){const[x,...y]=t.split('::');out.push({ch,q:x,a:y.join('::')})}
-  else if(cur)cur[cur.m]+='\n'+t}
- push();return out.map(x=>({ch:(x.ch||'').trim(),q:x.q.trim(),a:x.a.trim()})).filter(x=>x.q&&x.a)}
-async function loadFile(f){if(!f)return;const ext=f.name.split('.').pop().toLowerCase();let l=[];
- try{if(/^(xlsx?|csv)$/.test(ext)){const wb=XLSX.read(await f.arrayBuffer());for(const n of wb.SheetNames)l.push(...fromRows(XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,blankrows:false}),wb.SheetNames.length>1?n:''))}
- else if(ext=='docx')l=toCards(htmlItems((await mammoth.convertToHtml({arrayBuffer:await f.arrayBuffer()})).value),'');
- else l=toCards(textItems(await f.text()),'')}catch(e){alert('Could not read this file: '+e.message);return}
- preview(l)}
-function preview(l){PL=l;$('#pv').innerHTML=l.length?`<div class="card warn"><b>${l.length} cards found</b>${l.slice(0,3).map(c=>`<hr><small>${esc(c.ch||'No chapter')}</small><div>${fmt(c.q)}</div><small>${esc(c.a.slice(0,100))}</small>`).join('')}<hr>
- <small>Add to subject</small>${subjSel('ts',cur)}<label class="row"><span style="flex:0"><input type="checkbox" id="up"></span><span><small>Also update answers of cards that already exist (schedule is kept)</small></span></label>
- <button class="b w" onclick="doImport()">Import ${l.length} cards</button></div>`:`<div class="card warn">No cards found. Check the format above.</div>`}
-async function commit(l,subj,upd){let n=0,u=0,d=0,seq=cards.filter(c=>c.subj==subj).reduce((m,c)=>Math.max(m,c.seq),0);const ex=new Map(cards.map(c=>[c.id,c])),w=[];
- for(const x of l){const id=hid(subj,x.q),e=ex.get(id);
-  if(e){if(upd&&(e.a!=x.a||e.ch!=x.ch)){Object.assign(e,{a:x.a,ch:x.ch,upd:Date.now()});w.push(e);u++}else d++}
-  else{const c={id,subj,ch:x.ch,q:x.q,a:x.a,seq:++seq,ease:2.5,iv:0,reps:0,due:0,lapses:0,first:null,last:null,upd:Date.now()};cards.push(c);ex.set(id,c);w.push(c);n++}}
- await bulk('cards',w);return{n,u,d}}
-async function doImport(){const s=$('#ts').value,r=await commit(PL,s,$('#up').checked);PL=[];alert(`Added ${r.n}, updated ${r.u}, skipped ${r.d} duplicates.`);if(s!=cur){cur=s;await put('kv',s,'cur')}go('home')}
-async function addOne(){const q=$('#m2').value.trim(),a=$('#m3').value.trim();if(!q||!a)return alert('Enter both a question and an answer.');await commit([{ch:$('#m1').value.trim(),q,a}],cur,false);$('#m2').value=$('#m3').value='';alert('Card saved.')}
 /* ---------- backup ---------- */
 async function snap(){const k='snap-'+day();if(!await getkv(k))await put('kv',JSON.stringify({cards,subjects}),k);
  const ks=(await p(st('kv').getAllKeys())).filter(x=>/^snap-/.test(x)).sort();for(const x of ks.slice(0,-7))await del('kv',x)}
