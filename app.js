@@ -21,7 +21,7 @@ function next(c,r){let{ease,iv,reps}=c;
 function build(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur&&(!chf||c.ch==chf));
  const rev=s.filter(c=>c.first!=null&&c.due<=t).sort((a,b)=>a.due-b.due);
  const done=s.filter(c=>c.first===t).length;
- return[...rev,...s.filter(c=>c.first==null).sort((a,b)=>a.seq-b.seq).slice(0,Math.max(0,npd-done))]}
+ return[...rev,...s.filter(c=>c.first==null).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq).slice(0,Math.max(0,npd-done))]}
 async function rate(r){const c=Q[0],n=next(c,r),t=day();
  Object.assign(c,{ease:n.ease,iv:n.iv,reps:n.reps,due:t+n.iv,last:t,upd:Date.now()});
  if(n.lapse)c.lapses++;if(c.first==null)c.first=t;
@@ -133,25 +133,29 @@ async function backup(){const ks=(await p(st('kv').getAllKeys())).filter(x=>/^sn
  <div class="card"><b>New cards per day</b><input type="number" min="0" value="${npd}" onchange="npd=+this.value;put('kv',npd,'npd')"></div>`}
 /* ---------- sync decks from GitHub (decks/*.xlsx: file = subject, sheet = deck) ---------- */
 function parseSheet(r){const H=(r[0]||[]).map(x=>String(x||'').trim()),f=re=>H.findIndex(x=>re.test(x)),
- I={n:f(/^(s\.?\s*no|sr|serial|no\.?$)/i),q:f(/^(q|question|what)/i),h:f(/^hint/i),a:f(/^(a|ans)/i),x:f(/^(expl|long|detail)/i),r:f(/^ref/i)};
+ I={n:f(/^(s\.?\s*no|sr|serial|no\.?$)/i),q:f(/^(q|question|what)/i),h:f(/^hint/i),a:f(/^(a|ans)/i),x:f(/^(expl|long|detail)/i),r:f(/^ref/i),d:f(/^date/i)};
  if(I.n<0||I.q<0||I.a<0)return null;const g=(x,i)=>i<0?'':String(x[i]??'').trim();
- return r.slice(1).map(x=>({n:parseInt(x[I.n]),q:g(x,I.q),a:g(x,I.a),h:g(x,I.h),x:g(x,I.x),r:g(x,I.r)})).filter(x=>x.n>0&&x.q&&x.a)}
+ return r.slice(1).map(x=>{const p=pdate(I.d<0?'':x[I.d]);return{n:parseInt(x[I.n]),q:g(x,I.q),a:g(x,I.a),h:g(x,I.h),x:g(x,I.x),r:g(x,I.r),dt:p.k,bd:p.bad||0}}).filter(x=>x.n>0&&x.q&&x.a)}
+function pdate(v){if(v==null||v==='')return{k:0};let d,m,y;
+ if(typeof v=='number'){const t=new Date(Math.round((v-25569)*864e5));d=t.getUTCDate();m=t.getUTCMonth()+1;y=t.getUTCFullYear()}
+ else{const s=String(v).trim().match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/);if(!s)return{k:0,bad:1};d=+s[1];m=+s[2];y=+s[3]}
+ const t=new Date(Date.UTC(y,m-1,d));return t.getUTCDate()==d&&t.getUTCMonth()==m-1&&y>2000?{k:y*1e4+m*100+d}:{k:0,bad:1}}
 async function sync(){syncMsg='Syncing…';if(tab=='home')home();
  try{const[o,rp]=C.GH?C.GH.split('/'):[location.hostname.split('.')[0],location.pathname.split('/')[1]];
   const ls=await(await fetch(`https://api.github.com/repos/${o}/${rp}/contents/decks`)).json();
-  const ex=new Map(cards.map(c=>[c.id,c])),w=[],seen=new Set(),files=[],badSh=new Set();let n=0,u=0,bad=0;
+  const ex=new Map(cards.map(c=>[c.id,c])),w=[],seen=new Set(),files=[],badSh=new Set();let n=0,u=0,bad=0,nd=0;
   for(const f of ls.filter(f=>/\.xlsx$/i.test(f.name)&&!f.name.startsWith('~'))){
    const subj=f.name.replace(/\.xlsx$/i,''),wb=XLSX.read(await(await fetch(f.download_url)).arrayBuffer());files.push(subj);
    if(!subjects.includes(subj))subjects.push(subj);
    for(const sh of wb.SheetNames){const rows=parseSheet(XLSX.utils.sheet_to_json(wb.Sheets[sh],{header:1,blankrows:false}));
     if(!rows){bad++;badSh.add(subj+'|'+sh);continue}
-    for(const x of rows){const id=hid(subj+'|'+sh,'#'+x.n);if(seen.has(id)){bad++;continue}seen.add(id);const c=ex.get(id),d={ch:sh,q:x.q,a:x.a,h:x.h,x:x.x,r:x.r};
+    for(const x of rows){const id=hid(subj+'|'+sh,'#'+x.n);if(seen.has(id)){bad++;continue}seen.add(id);const c=ex.get(id),d={ch:sh,q:x.q,a:x.a,h:x.h,x:x.x,r:x.r,dt:x.dt};nd+=x.bd;
      if(c){if(c.gone||Object.keys(d).some(k=>c[k]!==d[k])){Object.assign(c,d,{gone:false,upd:Date.now()});w.push(c);u++}}
      else{const k={id,src:'x',subj,sno:x.n,...d,seq:x.n,ease:2.5,iv:0,reps:0,due:0,lapses:0,first:null,last:null,upd:Date.now()};cards.push(k);w.push(k);n++}}}}
   for(const c of cards)if(c.src=='x'&&files.includes(c.subj)&&!seen.has(c.id)&&!c.gone&&!badSh.has(c.subj+'|'+c.ch)){c.gone=true;c.upd=Date.now();w.push(c)}
   await bulk('cards',w);await put('kv',subjects,'subjects');
   if(files.length&&!cards.some(c=>!c.gone&&c.subj==cur)){cur=files[0];await put('kv',cur,'cur')}
-  syncMsg=`${n} new, ${u} updated`+(bad?`, ${bad} skipped (check S.No / headers)`:'')}
+  syncMsg=`${n} new, ${u} updated`+(bad?`, ${bad} skipped (check S.No / headers)`:'')+(nd?`, ${nd} unreadable dates (use dd-mm-yyyy)`:'')}
  catch(e){syncMsg='Sync failed: offline or no decks folder'}
  if(tab=='home')home()}
 /* ---------- start ---------- */
