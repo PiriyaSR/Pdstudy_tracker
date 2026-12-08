@@ -28,7 +28,7 @@ async function rate(r){const c=Q[0],n=next(c,r),t=day();
  await put('cards',c);await put('log',{t:Date.now(),id:c.id,r,d:t});days.add(t);
  Q.shift();if(r==1)Q.splice(Math.min(3,Q.length),0,c);shown=hintOn=xOn=false;show()}
 /* ---------- views ---------- */
-function go(t){tab=t;['home','browse','add','backup'].forEach(x=>$('#n-'+x).classList.toggle('on',x==t));({home,browse,add,backup}[t])()}
+function go(t){tab=t;['home','browse','backup'].forEach(x=>$('#n-'+x).classList.toggle('on',x==t));({home,browse,backup}[t])()}
 function subjSel(id,sel,fn=''){return`<select id="${id}" ${fn}>${subjects.map(s=>`<option ${s==sel?'selected':''}>${esc(s)}</option>`).join('')}</select>`}
 function streak(){let t=day(),n=0;if(!days.has(t))t--;while(days.has(t)){n++;t--}return n}
 function home(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur),chs=[...new Set(s.map(c=>c.ch).filter(Boolean))],b=build();
@@ -39,7 +39,7 @@ function home(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur),chs=[...ne
  <div class="row">${subjSel('sj',cur,'onchange="setSubj(this.value)"')}<button class="b s" style="flex:0" onclick="addSubj()">+ Subject</button></div>
  <select onchange="chf=this.value;home()"><option value="">All chapters</option>${chs.map(c=>`<option ${c==chf?'selected':''}>${esc(c)}</option>`).join('')}</select>
  <div class="card row"><div><div class="stat">${dueN}</div><small>to review</small></div><div><div class="stat">${newN}</div><small>new today</small></div><div><div class="stat">${streak()}</div><small>day streak</small></div></div>
- ${b.length?`<button class="b w" onclick="study()">Start studying</button>`:`<p class="mut">${s.length?'All done for today. Come back tomorrow.':'No cards yet. Open Add to import your notes.'}</p>`}
+ ${b.length?`<button class="b w" onclick="study()">Start studying</button>`:`<p class="mut">${s.length?'All done for today. Come back tomorrow.':'No cards yet. Press Sync decks to load your Excel files.'}</p>`}
  <p class="mut">${s.length} cards in this subject · ${s.filter(c=>c.iv>=21).length} well learned</p>`}
 async function setSubj(v){cur=v;chf='';await put('kv',v,'cur');home()}
 async function addSubj(){const n=(prompt('New subject name')||'').trim();if(!n||subjects.includes(n))return;subjects.push(n);await put('kv',subjects,'subjects');setSubj(n)}
@@ -54,9 +54,9 @@ function show(){if(!Q.length){$('#v').innerHTML=`<div class="card"><h2>Session c
  ${hintOn&&c.h&&!shown?`<div class="sheet" onclick="hintOn=false;show()"><b>Hint</b><div>${fmt(c.h)}</div><small>Tap to close</small></div>`:''}`}
 function rev(){if(!shown){shown=true;show()}}
 addEventListener('keydown',e=>{if(tab!='study'||!Q.length)return;if(e.key==' '||e.key=='Enter'){e.preventDefault();rev()}else if(shown&&'1234'.includes(e.key))rate(+e.key)});
-function browse(){$('#v').innerHTML=`<h2>Cards · ${esc(cur)}</h2><input id="sq" placeholder="Search question, answer or chapter" oninput="list(this.value)"><div id="bl"></div>`;list('')}
+function browse(){$('#v').innerHTML=`<h2>Cards · ${esc(cur)}</h2><small>Read-only. Change cards in your Excel file, then press Sync decks.</small><input id="sq" placeholder="Search question, answer or chapter" oninput="list(this.value)"><div id="bl"></div>`;list('')}
 function list(f){const s=cards.filter(c=>!c.gone&&c.subj==cur&&(c.q+c.a+c.ch).toLowerCase().includes(f.toLowerCase())),t=day();
- $('#bl').innerHTML=`<small>${s.length} cards${s.length>60?' (showing 60)':''}</small>`+s.slice(0,60).map(c=>`<div class="card"><small>${esc(c.ch||'No chapter')} · ${c.first==null?'new':c.due<=t?'due now':'due in '+lbl(c.due-t)}</small><div>${fmt(c.q)}</div><small>${esc(c.a.slice(0,90).replace(/\*\*/g,''))}</small><div class="row" style="margin-top:8px"><button class="b s" onclick="edit('${c.id}')">Edit</button><button class="b s" onclick="rm('${c.id}')">Delete</button></div></div>`).join('')}
+ $('#bl').innerHTML=`<small>${s.length} cards${s.length>60?' (showing 60)':''}</small>`+s.slice(0,60).map(c=>`<div class="card"><small>${c.sno?'S.No '+c.sno+' · ':''}${esc(c.ch||'No chapter')} · ${c.first==null?'new':c.due<=t?'due now':'due in '+lbl(c.due-t)}</small><div>${fmt(c.q)}</div><small>${esc(c.a.slice(0,90).replace(/\*\*/g,''))}</small></div>`).join('')}
 async function edit(id){const c=cards.find(x=>x.id==id),q=prompt('Question',c.q);if(q==null)return;const a=prompt('Answer',c.a);if(a==null)return;Object.assign(c,{q:q.trim(),a:a.trim(),upd:Date.now()});await put('cards',c);list($('#sq').value)}
 async function rm(id){if(!confirm('Delete this card and its schedule?'))return;await del('cards',id);cards=cards.filter(c=>c.id!=id);list($('#sq').value)}
 /* ---------- add & import ---------- */
@@ -152,8 +152,10 @@ async function sync(){syncMsg='Syncing…';if(tab=='home')home();
     for(const x of rows){const id=hid(subj+'|'+sh,'#'+x.n);if(seen.has(id)){bad++;continue}seen.add(id);const c=ex.get(id),d={ch:sh,q:x.q,a:x.a,h:x.h,x:x.x,r:x.r,dt:x.dt};nd+=x.bd;
      if(c){if(c.gone||Object.keys(d).some(k=>c[k]!==d[k])){Object.assign(c,d,{gone:false,upd:Date.now()});w.push(c);u++}}
      else{const k={id,src:'x',subj,sno:x.n,...d,seq:x.n,ease:2.5,iv:0,reps:0,due:0,lapses:0,first:null,last:null,upd:Date.now()};cards.push(k);w.push(k);n++}}}}
-  for(const c of cards)if(c.src=='x'&&files.includes(c.subj)&&!seen.has(c.id)&&!c.gone&&!badSh.has(c.subj+'|'+c.ch)){c.gone=true;c.upd=Date.now();w.push(c)}
+  for(const c of cards)if(c.src=='x'&&!seen.has(c.id)&&!c.gone&&!badSh.has(c.subj+'|'+c.ch)){c.gone=true;c.upd=Date.now();w.push(c)}
+  subjects=subjects.filter(s=>files.includes(s)||cards.some(c=>!c.gone&&c.subj==s));if(!subjects.length)subjects=[C.SUBJECT];
   await bulk('cards',w);await put('kv',subjects,'subjects');
+  if(files.length&&!subjects.includes(cur)){cur=files[0];await put('kv',cur,'cur')}
   if(files.length&&!cards.some(c=>!c.gone&&c.subj==cur)){cur=files[0];await put('kv',cur,'cur')}
   syncMsg=`${n} new, ${u} updated`+(bad?`, ${bad} skipped (check S.No / headers)`:'')+(nd?`, ${nd} unreadable dates (use dd-mm-yyyy)`:'')}
  catch(e){syncMsg='Sync failed: offline or no decks folder'}
