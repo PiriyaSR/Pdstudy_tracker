@@ -5,7 +5,7 @@ const fmt=s=>esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
 const lbl=d=>d>=30?Math.round(d/30)+'mo':d+'d';
 const hid=(s,q)=>{const t=s+'|'+q.toLowerCase().replace(/\s+/g,' ').trim();let a=5381,b=52711;for(const c of t){a=(a*33^c.charCodeAt(0))>>>0;b=(b*31+c.charCodeAt(0))>>>0}return a.toString(36)+b.toString(36)};
 /* ---------- storage (IndexedDB) ---------- */
-let revD=0,maxrev=100,prac=false,hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
+let hard=[],shuf=false,revD=0,maxrev=100,prac=false,hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
 const open=()=>new Promise((res,rej)=>{const r=indexedDB.open(C.DB,1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('cards',{keyPath:'id'});d.createObjectStore('log',{autoIncrement:true});d.createObjectStore('kv')};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
 const st=(s,m='readonly')=>db.transaction(s,m).objectStore(s);
 const p=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
@@ -18,16 +18,17 @@ function next(c,r){let{ease,iv,reps}=c;
  else if(reps==1)iv=[0,0,2,4,6][r];
  else iv=Math.max(c.iv+1,Math.round(iv*(r==2?1.2:r==3?ease:ease*1.3)));
  return{ease:Math.max(1.3,ease+(r==2?-.15:r==4?.15:0)),iv,reps:reps+1}}
+function gap(c,r){const n=next(c,r);if(n.iv>1&&hard.includes(c.subj+'|'+c.ch))n.iv=Math.max(1,Math.round(n.iv*(C.PRIORITY_FACTOR||.6)));return n}
 function cap(t,iv,id){let d=t+iv;if(revD>t&&d>revD)d=Math.max(t+1,revD-parseInt(id.slice(-2),36)%7);return d}
 function build(d){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur&&(!d||c.ch==d));
  const rev=s.filter(c=>c.first!=null&&c.due<=t).sort((a,b)=>a.due-b.due);
  const done=s.filter(c=>c.first===t).length;
  return[...(maxrev?rev.slice(0,maxrev):rev),...s.filter(c=>c.first==null).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq).slice(0,Math.max(0,npd-done))]}
 async function rate(r){if(prac){const k=Q.shift();if(r==1)Q.splice(Math.min(3,Q.length),0,k);shown=hintOn=xOn=false;show();return}
- const c=Q[0],n=next(c,r),t=day();
+ const c=Q[0],n=gap(c,r),t=day();
  const dd=cap(t,n.iv,c.id);Object.assign(c,{ease:n.ease,iv:dd-t,reps:n.reps,due:dd,last:t,upd:Date.now()});
  if(n.lapse)c.lapses++;if(c.first==null)c.first=t;
- await put('cards',c);await put('log',{t:Date.now(),id:c.id,r,d:t});days.add(t);
+ await put('cards',c);await put('log',{t:Date.now(),id:c.id,r,d:t,s:c.subj,h:c.ch,n:c.sno});days.add(t);
  Q.shift();if(r==1)Q.splice(Math.min(3,Q.length),0,c);shown=hintOn=xOn=false;show()}
 /* ---------- views ---------- */
 function go(t){tab=t;['home','browse','backup'].forEach(x=>$('#n-'+x).classList.toggle('on',x==t));({home,browse,backup}[t])()}
@@ -42,21 +43,22 @@ function home(){const s=cards.filter(c=>!c.gone&&c.subj==cur),decks=[...new Set(
  $('#v').innerHTML=`<h1>${esc(C.TITLE)}</h1><div class="row"><button class="b s" onclick="sync()">Sync decks</button><small>${esc(syncMsg)}</small></div>
  ${cards.length&&!old?`<div class="card warn"><b>Back up your schedule</b><br><small>${lastbk?'Last backup was '+Math.floor((Date.now()-lastbk)/864e5)+' days ago.':'You have not saved a backup yet.'}</small><br><button class="b s" style="margin-top:8px" onclick="exportBk()">Back up now</button></div>`:''}
  ${subjSel('sj',cur,'onchange="setSubj(this.value)"')}
- ${revBox}<div class="card"><b>Today's schedule</b><div class="row" style="margin-top:6px"><div><div class="stat">${dueN}</div><small>to review</small></div><div><div class="stat">${newN}</div><small>new</small></div><div><div class="stat">${streak()}</div><small>day streak</small></div></div>
+ <label class="row" style="margin:8px 0"><span style="flex:0"><input type="checkbox" ${shuf?'checked':''} onchange="setShuf(this.checked)"></span><span>Show cards in random order</span></label>${revBox}<div class="card"><b>Today's schedule</b><div class="row" style="margin-top:6px"><div><div class="stat">${dueN}</div><small>to review</small></div><div><div class="stat">${newN}</div><small>new</small></div><div><div class="stat">${streak()}</div><small>day streak</small></div></div>
  ${b.length?`<p>${b.length} cards · about ${tm(b.length)}</p>${over>0?`<small>${over} more are due, over your daily limit of ${maxrev}.</small>`:''}<button class="b w" onclick="study('a')">Start today's schedule</button>`:`<p class="mut">${s.length?'All done for today.':'No cards yet. Press Sync decks to load your Excel files.'}</p>`}</div>
- ${decks.length?`<div class="card"><b>Revise one deck</b><select onchange="chf=this.value;home()">${decks.map(d=>`<option ${d==chf?'selected':''}>${esc(d)}</option>`).join('')}</select>
+ ${decks.length?`<div class="card"><b>Revise one deck</b><select onchange="chf=this.value;home()">${decks.map(d=>`<option value="${esc(d)}" ${d==chf?'selected':''}>${hard.includes(cur+'|'+d)?'★ ':''}${esc(d)}</option>`).join('')}</select>
  <p class="mut">${dk.length} cards in this deck · ${bd.length} due or new today${bd.length?' (about '+tm(bd.length)+')':''}</p>
  <button class="b w" onclick="study('d')" ${bd.length?'':'disabled'}>Due today in this deck</button>
- <button class="b s w" onclick="study('p')">Practice all ${dk.length} cards · about ${tm(dk.length)}</button><small>Practice does not change your schedule.</small></div>`:''}
+ <button class="b s w" onclick="study('p')">Practice all ${dk.length} cards · about ${tm(dk.length)}</button><small>Practice does not change your schedule.</small><hr><button class="b s w" onclick="togHard()">${hard.includes(cur+'|'+chf)?'★ Important deck · tap to unmark':'☆ Mark deck as important / difficult'}</button><small>Important decks come back about 40% sooner each time.</small></div>`:''}
  <p class="mut">${s.length} cards in this subject · ${s.filter(c=>c.iv>=21).length} well learned</p>`}
 async function setSubj(v){cur=v;chf='';await put('kv',v,'cur');home()}
-function study(m){prac=m=='p';Q=prac?cards.filter(c=>!c.gone&&c.subj==cur&&c.ch==chf).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq):build(m=='d'?chf:'');shown=hintOn=xOn=false;tab='study';show()}
+function study(m){prac=m=='p';Q=prac?cards.filter(c=>!c.gone&&c.subj==cur&&c.ch==chf).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq):build(m=='d'?chf:'');if(shuf)for(let i=Q.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[Q[i],Q[j]]=[Q[j],Q[i]]}
+ shown=hintOn=xOn=false;tab='study';show()}
 function show(){if(!Q.length){$('#v').innerHTML=`<div class="card"><h2>Session complete</h2><p>No more cards due right now.</p><button class="b w" onclick="go('home')">Back to Today</button></div>`;return}
  const c=Q[0];
  $('#v').innerHTML=`<small>${prac?'Practice · ':''}${Q.length} left${c.ch?' · '+esc(c.ch):''}</small><div class="card big" onclick="rev()">${fmt(c.q)}${shown?`<hr>${fmt(c.a)}`:'<p class="mut">Tap to show the answer</p>'}</div>
  ${!shown&&c.h?`<button class="b s w" onclick="hintOn=true;show()">Hint</button>`:''}
  ${shown&&(c.x||c.r)?`<button class="b s w" onclick="xOn=!xOn;show()">${xOn?'Hide':'Show'} explanation</button>${xOn?`<div class="card">${fmt(c.x||'')}${c.r?`<p class="mut">Reference: ${esc(c.r)}</p>`:''}</div>`:''}`:''}
- ${shown?`<div class="rt" ${prac?'style="grid-template-columns:1fr 1fr"':''}>${(prac?[1,3]:[1,2,3,4]).map(r=>`<button class="b r${r}" onclick="rate(${r})">${prac&&r==3?'Got it':['Again','Hard','Good','Easy'][r-1]}<small>${prac?'practice':r==1?'soon':lbl(cap(day(),next(c,r).iv,c.id)-day())}</small></button>`).join('')}</div>`:`<button class="b w" onclick="rev()">Show answer</button>`}
+ ${shown?`<div class="rt" ${prac?'style="grid-template-columns:1fr 1fr"':''}>${(prac?[1,3]:[1,2,3,4]).map(r=>`<button class="b r${r}" onclick="rate(${r})">${prac&&r==3?'Got it':['Again','Hard','Good','Easy'][r-1]}<small>${prac?'practice':r==1?'soon':lbl(cap(day(),gap(c,r).iv,c.id)-day())}</small></button>`).join('')}</div>`:`<button class="b w" onclick="rev()">Show answer</button>`}
  <button class="b s w" onclick="go('home')">End session</button>
  ${hintOn&&c.h&&!shown?`<div class="sheet" onclick="hintOn=false;show()"><b>Hint</b><div>${fmt(c.h)}</div><small>Tap to close</small></div>`:''}`}
 function rev(){if(!shown){shown=true;show()}}
@@ -86,6 +88,7 @@ async function backup(){const ks=(await p(st('kv').getAllKeys())).filter(x=>/^sn
  <div class="card"><b>Save a backup file</b><br><small>Holds all cards, subjects and your repetition schedule. ${lastbk?'Last saved '+new Date(lastbk).toLocaleDateString():'Not saved yet.'} Send it to Google Drive or WhatsApp from the share sheet.</small><button class="b w" onclick="exportBk()">Back up now</button></div>
  <div class="card"><b>Restore from a backup file</b><select id="rm"><option value="merge">Merge (keeps the newer version of each card)</option><option value="replace">Replace everything on this device</option></select><input type="file" accept=".json" onchange="restoreFile(this.files[0])"></div>
  <div class="card"><b>Automatic daily snapshots</b><br><small>Kept on this device for 7 days. Use them to undo mistakes. They do not survive clearing browser data, so keep backup files too.</small>${ks.map(k=>`<div class="row" style="margin-top:6px"><span>${new Date(+k.slice(5)*864e5+432e5).toDateString()}</span><button class="b s" style="flex:0" onclick="restoreSnap('${k}')">Restore</button></div>`).join('')}</div>
+ <div class="card"><b>Review history</b><br><small>Every rating is saved with the date, deck and S.No, and is included in your backup file. Download it as a CSV for Excel.</small><button class="b s w" onclick="exportHist()">Download history (CSV)</button></div>
  <div class="card"><b>New cards per day</b><input type="number" min="0" value="${npd}" onchange="npd=+this.value;put('kv',npd,'npd')"></div>
  <div class="card"><b>First revision date</b><br><small>No card will be scheduled after this date. Choose a date earlier than your exam.</small><input type="date" value="${revD?new Date(revD*864e5).toISOString().slice(0,10):''}" onchange="setRev(this.value)"></div>
  <div class="card"><b>Reviews per day limit</b><br><small>The most overdue cards come first. 0 means no limit.</small><input type="number" min="0" value="${maxrev}" onchange="maxrev=+this.value;put('kv',maxrev,'maxrev')"></div>`}
@@ -118,8 +121,14 @@ async function sync(){syncMsg='Syncing…';if(tab=='home')home();
   syncMsg=`${n} new, ${u} updated`+(bad?`, ${bad} skipped (check S.No / headers)`:'')+(nd?`, ${nd} unreadable dates (use dd-mm-yyyy)`:'')}
  catch(e){syncMsg='Sync failed: offline or no decks folder'}
  if(tab=='home')home()}
+async function togHard(){const k=cur+'|'+chf,i=hard.indexOf(k);i<0?hard.push(k):hard.splice(i,1);await put('kv',hard,'hard');home()}
+async function setShuf(v){shuf=v;await put('kv',v,'shuf')}
+async function exportHist(){const m=new Map(cards.map(c=>[c.id,c])),N=['','Again','Hard','Good','Easy'],q=v=>'"'+String(v??'').replace(/"/g,'""')+'"',
+ rows=(await all('log')).map(l=>{const c=m.get(l.id)||{};return[new Date(l.d*864e5).toISOString().slice(0,10).split('-').reverse().join('-'),l.s||c.subj,l.h||c.ch,l.n??c.sno,N[l.r]].map(q).join(',')}),
+ f=new File(['Date,Subject,Deck,S.No,Rating\n'+rows.join('\n')],`${C.DB}-history.csv`,{type:'text/csv'});
+ if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f]})}catch(e){}}else{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click()}}
 async function setRev(v){const d=v?Math.round(Date.parse(v+'T00:00:00Z')/864e5):0;if(d&&d<=day()){alert('Pick a future date.');backup();return}revD=d;await put('kv',d,'revD')}
 /* ---------- start ---------- */
-(async()=>{await open();cards=await all('cards');subjects=await getkv('subjects')||[C.SUBJECT];cur=await getkv('cur')||subjects[0];npd=await getkv('npd')??C.NEW_PER_DAY;lastbk=await getkv('lastbk');revD=await getkv('revD')||0;maxrev=await getkv('maxrev')??C.MAX_REVIEWS;
+(async()=>{await open();cards=await all('cards');subjects=await getkv('subjects')||[C.SUBJECT];cur=await getkv('cur')||subjects[0];npd=await getkv('npd')??C.NEW_PER_DAY;lastbk=await getkv('lastbk');revD=await getkv('revD')||0;maxrev=await getkv('maxrev')??C.MAX_REVIEWS;hard=await getkv('hard')||[];shuf=!!await getkv('shuf');
  (await all('log')).forEach(l=>days.add(l.d));navigator.storage?.persist?.();await snap();go('home');if(navigator.onLine)sync();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();
