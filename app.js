@@ -2,10 +2,11 @@ const $=s=>document.querySelector(s),C=window.CFG;
 const day=(t=Date.now())=>Math.floor((t-new Date(t).getTimezoneOffset()*6e4)/864e5);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt=s=>esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
+const tm=n=>Math.max(1,Math.round(n*(C.SEC_PER_CARD||20)/60))+' min';
 const lbl=d=>d>=30?Math.round(d/30)+'mo':d+'d';
 const hid=(s,q)=>{const t=s+'|'+q.toLowerCase().replace(/\s+/g,' ').trim();let a=5381,b=52711;for(const c of t){a=(a*33^c.charCodeAt(0))>>>0;b=(b*31+c.charCodeAt(0))>>>0}return a.toString(36)+b.toString(36)};
 /* ---------- storage (IndexedDB) ---------- */
-let hard=[],shuf=false,revD=0,maxrev=100,prac=false,hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
+let secf='',undo=null,pz=null,smode='a',hard=[],shuf=false,revD=0,maxrev=100,prac=false,hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
 const open=()=>new Promise((res,rej)=>{const r=indexedDB.open(C.DB,1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('cards',{keyPath:'id'});d.createObjectStore('log',{autoIncrement:true});d.createObjectStore('kv')};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
 const st=(s,m='readonly')=>db.transaction(s,m).objectStore(s);
 const p=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
@@ -18,17 +19,19 @@ function next(c,r){let{ease,iv,reps}=c;
  else if(reps==1)iv=[0,0,2,4,6][r];
  else iv=Math.max(c.iv+1,Math.round(iv*(r==2?1.2:r==3?ease:ease*1.3)));
  return{ease:Math.max(1.3,ease+(r==2?-.15:r==4?.15:0)),iv,reps:reps+1}}
+function plan(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur),left=build('').length,done=s.filter(c=>c.last===t&&c.due>t).length,total=left+done,sec=C.SEC_PER_CARD||20,size=Math.min(Math.floor(240/sec),total>100?12:10);
+ return{left,total,done,size,micro:total>(C.MICRO_ABOVE||50),n:Math.ceil(total/size),x:Math.floor(done/size)+1}}
 function gap(c,r){const n=next(c,r);if(n.iv>1&&hard.includes(c.subj+'|'+c.ch))n.iv=Math.max(1,Math.round(n.iv*(C.PRIORITY_FACTOR||.6)));return n}
 function cap(t,iv,id){let d=t+iv;if(revD>t&&d>revD)d=Math.max(t+1,revD-parseInt(id.slice(-2),36)%7);return d}
-function build(d){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur&&(!d||c.ch==d));
+function build(d){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur&&(!d||c.ch==d&&(!secf||c.sec==secf)));
  const rev=s.filter(c=>c.first!=null&&c.due<=t).sort((a,b)=>a.due-b.due);
  const done=s.filter(c=>c.first===t).length;
  return[...(maxrev?rev.slice(0,maxrev):rev),...s.filter(c=>c.first==null).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq).slice(0,Math.max(0,npd-done))]}
-async function rate(r){if(prac){const k=Q.shift();if(r==1)Q.splice(Math.min(3,Q.length),0,k);shown=hintOn=xOn=false;show();return}
- const c=Q[0],n=gap(c,r),t=day();
+async function rate(r){if(prac){const k=Q.shift();undo={c:k,snap:null};if(r==1)Q.splice(Math.min(3,Q.length),0,k);shown=hintOn=xOn=false;show();return}
+ const c=Q[0],n=gap(c,r),t=day(),snap={...c};
  const dd=cap(t,n.iv,c.id);Object.assign(c,{ease:n.ease,iv:dd-t,reps:n.reps,due:dd,last:t,upd:Date.now()});
- if(n.lapse)c.lapses++;if(c.first==null)c.first=t;
- await put('cards',c);await put('log',{t:Date.now(),id:c.id,r,d:t,s:c.subj,h:c.ch,n:c.sno});days.add(t);
+ if(n.lapse&&c.la!==t){c.lapses++;c.la=t}if(r<3)c.lh=t;c.lt=Date.now();if(c.first==null)c.first=t;
+ await put('cards',c);const lk=await put('log',{t:Date.now(),id:c.id,r,d:t,s:c.subj,h:c.ch,n:c.sno});undo={c,snap,k:lk};days.add(t);
  Q.shift();if(r==1)Q.splice(Math.min(3,Q.length),0,c);shown=hintOn=xOn=false;show()}
 /* ---------- views ---------- */
 function go(t){tab=t;['home','browse','backup'].forEach(x=>$('#n-'+x).classList.toggle('on',x==t));({home,browse,backup}[t])()}
@@ -36,30 +39,35 @@ function subjSel(id,sel,fn=''){return`<select id="${id}" ${fn}>${subjects.map(s=
 function streak(){let t=day(),n=0;if(!days.has(t))t--;while(days.has(t)){n++;t--}return n}
 function home(){const s=cards.filter(c=>!c.gone&&c.subj==cur),decks=[...new Set(s.map(c=>c.ch).filter(Boolean))];
  if(!decks.includes(chf))chf=decks[0]||'';
- const tm=n=>Math.max(1,Math.round(n*(C.SEC_PER_CARD||20)/60))+' min',b=build(''),dueN=b.filter(c=>c.first!=null).length,newN=b.length-dueN,dk=s.filter(c=>c.ch==chf),bd=build(chf),
+ const tm=n=>Math.max(1,Math.round(n*(C.SEC_PER_CARD||20)/60))+' min',b=build(''),dueN=b.filter(c=>c.first!=null).length,newN=b.length-dueN,dk=s.filter(c=>c.ch==chf&&(!secf||c.sec==secf)),bd=build(chf),
  old=lastbk&&Date.now()-lastbk<6048e5;
  const t=day(),fd=d=>new Date(d*864e5).toISOString().slice(0,10).split('-').reverse().join('-'),nw=s.filter(c=>c.first==null).length,dl=revD-t,need=dl>0?Math.ceil(nw/dl):0,over=maxrev?s.filter(c=>c.first!=null&&c.due<=t).length-maxrev:0,
+ pl=plan(),pzBox=pz&&pz.d==t&&pz.ids.length?`<div class="card warn"><b>Paused session</b><br><small>${pz.ids.length} cards left in it.</small><button class="b w" onclick="resume()">Resume</button></div>`:'',secs=[...new Set(s.filter(c=>c.ch==chf&&c.sec).map(c=>c.sec))],
+ 
  revBox=!revD?`<div class="card warn"><b>Set your first revision date</b><br><small>Open Backup and choose a date. No card will be scheduled after it.</small></div>`:dl<=0?`<div class="card warn"><b>Revision date reached</b><br><small>Set the next revision date in Backup.</small></div>`:`<div class="card"><b>First revision: ${fd(revD)}</b><br><small>${dl} days left${nw?` · ${nw} new cards unseen, about ${need} a day needed${need>npd?' (above your limit of '+npd+')':''}`:''}</small></div>`;
  $('#v').innerHTML=`<h1>${esc(C.TITLE)}</h1><div class="row"><button class="b s" onclick="sync()">Sync decks</button><small>${esc(syncMsg)}</small></div>
  ${cards.length&&!old?`<div class="card warn"><b>Back up your schedule</b><br><small>${lastbk?'Last backup was '+Math.floor((Date.now()-lastbk)/864e5)+' days ago.':'You have not saved a backup yet.'}</small><br><button class="b s" style="margin-top:8px" onclick="exportBk()">Back up now</button></div>`:''}
  ${subjSel('sj',cur,'onchange="setSubj(this.value)"')}
- <label class="row" style="margin:8px 0"><span style="flex:0"><input type="checkbox" ${shuf?'checked':''} onchange="setShuf(this.checked)"></span><span>Show cards in random order</span></label>${revBox}<div class="card"><b>Today's schedule</b><div class="row" style="margin-top:6px"><div><div class="stat">${dueN}</div><small>to review</small></div><div><div class="stat">${newN}</div><small>new</small></div><div><div class="stat">${streak()}</div><small>day streak</small></div></div>
- ${b.length?`<p>${b.length} cards · about ${tm(b.length)}</p>${over>0?`<small>${over} more are due, over your daily limit of ${maxrev}.</small>`:''}<button class="b w" onclick="study('a')">Start today's schedule</button>`:`<p class="mut">${s.length?'All done for today.':'No cards yet. Press Sync decks to load your Excel files.'}</p>`}</div>
- ${decks.length?`<div class="card"><b>Revise one deck</b><select onchange="chf=this.value;home()">${decks.map(d=>`<option value="${esc(d)}" ${d==chf?'selected':''}>${hard.includes(cur+'|'+d)?'★ ':''}${esc(d)}</option>`).join('')}</select>
+ <label class="row" style="margin:8px 0"><span style="flex:0"><input type="checkbox" ${shuf?'checked':''} onchange="setShuf(this.checked)"></span><span>Show cards in random order</span></label>${pzBox}${revBox}<div class="card"><b>Today's schedule</b><div class="row" style="margin-top:6px"><div><div class="stat">${dueN}</div><small>to review</small></div><div><div class="stat">${newN}</div><small>new</small></div><div><div class="stat">${streak()}</div><small>day streak</small></div></div><div style="height:8px;background:var(--line);border-radius:4px;margin:10px 0 2px"><div style="width:${pl.total?Math.round(pl.done*100/pl.total):0}%;height:8px;background:var(--ok);border-radius:4px"></div></div><small>${pl.done} of ${pl.total} done today</small>
+ ${b.length?`${pl.micro?`<p>${pl.total} cards today, split into ${pl.n} short sessions of about ${tm(pl.size)} each.</p><p><b>Session ${pl.x} of ${pl.n}</b> · ${Math.min(pl.size,pl.left)} cards · about ${tm(Math.min(pl.size,pl.left))}</p>`:`<p>${b.length} cards · about ${tm(b.length)}</p>`}${over>0?`<small>${over} more are due, over your daily limit of ${maxrev}.</small>`:''}<button class="b w" onclick="study('a')">${pl.micro?'Start session '+pl.x:"Start today's schedule"}</button><button class="b s w" onclick="study('q')">Quick 3 cards · about 1 min</button>`:`<p class="mut">${s.length?'All done for today.':'No cards yet. Press Sync decks to load your Excel files.'}</p>`}</div>
+ ${decks.length?`<div class="card"><b>Revise one deck</b><select onchange="chf=this.value;secf='';home()">${decks.map(d=>`<option value="${esc(d)}" ${d==chf?'selected':''}>${hard.includes(cur+'|'+d)?'★ ':''}${esc(d)}</option>`).join('')}</select>${secs.length?`<select onchange="secf=this.value;home()"><option value="">All sections</option>${secs.map(x=>`<option ${x==secf?'selected':''}>${esc(x)}</option>`).join('')}</select>`:''}
  <p class="mut">${dk.length} cards in this deck · ${bd.length} due or new today${bd.length?' (about '+tm(bd.length)+')':''}</p>
- <button class="b w" onclick="study('d')" ${bd.length?'':'disabled'}>Due today in this deck</button>
+ <button class="b w" onclick="study('d')" ${bd.length?'':'disabled'}>Due today in ${secf?'this section':'this deck'}</button>
  <button class="b s w" onclick="study('p')">Practice all ${dk.length} cards · about ${tm(dk.length)}</button><small>Practice does not change your schedule.</small><hr><button class="b s w" onclick="togHard()">${hard.includes(cur+'|'+chf)?'★ Important deck · tap to unmark':'☆ Mark deck as important / difficult'}</button><small>Important decks come back about 40% sooner each time.</small></div>`:''}
+ <div class="card"><b>Collections</b><br><small>Practice only. Your schedule is not changed.</small>${[['w','Weak (forgotten on 2+ days)'],['d','Difficult (Again/Hard this week)'],['i','Important ★']].map(([k,l])=>{const n=s.filter(COL[k]).length;return`<button class="b s w" onclick="coll('${k}')" ${n?'':'disabled'}>${l} · ${n}</button>`}).join('')}</div>
  <p class="mut">${s.length} cards in this subject · ${s.filter(c=>c.iv>=21).length} well learned</p>`}
-async function setSubj(v){cur=v;chf='';await put('kv',v,'cur');home()}
-function study(m){prac=m=='p';Q=prac?cards.filter(c=>!c.gone&&c.subj==cur&&c.ch==chf).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq):build(m=='d'?chf:'');if(shuf)for(let i=Q.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[Q[i],Q[j]]=[Q[j],Q[i]]}
+async function setSubj(v){cur=v;chf='';secf='';await put('kv',v,'cur');home()}
+function study(m){prac=m=='p';Q=prac?cards.filter(c=>!c.gone&&c.subj==cur&&c.ch==chf&&(!secf||c.sec==secf)).sort((a,b)=>(a.dt||99999999)-(b.dt||99999999)||a.seq-b.seq):build(m=='d'?chf:'');smode=m;if(m=='q')Q=Q.slice(0,3);undo=null;pz=null;put('kv',null,'pause');if(m=='a'){const p=plan();if(p.micro)Q=Q.slice(0,p.size)}shufQ();
  shown=hintOn=xOn=false;tab='study';show()}
-function show(){if(!Q.length){$('#v').innerHTML=`<div class="card"><h2>Session complete</h2><p>No more cards due right now.</p><button class="b w" onclick="go('home')">Back to Today</button></div>`;return}
+function show(){if(!Q.length){if(pz){pz=null;put('kv',null,'pause')}const p=smode=='a'&&!prac?plan():null,more=p&&p.micro&&p.left>0,k=more?Math.min(p.size,p.left):0;
+  $('#v').innerHTML=`<div class="card"><h2>${more?'Session '+(p.x-1)+' of '+p.n+' done':'Session complete'}</h2><p>${more?p.left+' cards left today. Next session: '+k+' cards, about '+tm(k)+'.':'No more cards due right now.'}</p>${more?`<button class="b w" onclick="study('a')">Start session ${p.x}</button>`:''}<button class="b ${more?'s ':''}w" onclick="go('home')">${more?'Take a break':'Back to Today'}</button></div>`;return}
  const c=Q[0];
- $('#v').innerHTML=`<small>${prac?'Practice · ':''}${Q.length} left${c.ch?' · '+esc(c.ch):''}</small><div class="card big" onclick="rev()">${fmt(c.q)}${shown?`<hr>${fmt(c.a)}`:'<p class="mut">Tap to show the answer</p>'}</div>
+ $('#v').innerHTML=`<small>${prac?'Practice · ':''}${Q.length} left${c.ch?' · '+esc(c.ch):''}</small><div class="card big" onclick="rev()">${fmt(c.q)}${shown?`<hr>${fmt(c.a)}${c.m?`<p class="mut">Memory trick: ${fmt(c.m)}</p>`:''}`:'<p class="mut">Tap to show the answer</p>'}</div>
  ${!shown&&c.h?`<button class="b s w" onclick="hintOn=true;show()">Hint</button>`:''}
  ${shown&&(c.x||c.r)?`<button class="b s w" onclick="xOn=!xOn;show()">${xOn?'Hide':'Show'} explanation</button>${xOn?`<div class="card">${fmt(c.x||'')}${c.r?`<p class="mut">Reference: ${esc(c.r)}</p>`:''}</div>`:''}`:''}
  ${shown?`<div class="rt" ${prac?'style="grid-template-columns:1fr 1fr"':''}>${(prac?[1,3]:[1,2,3,4]).map(r=>`<button class="b r${r}" onclick="rate(${r})">${prac&&r==3?'Got it':['Again','Hard','Good','Easy'][r-1]}<small>${prac?'practice':r==1?'soon':lbl(cap(day(),gap(c,r).iv,c.id)-day())}</small></button>`).join('')}</div>`:`<button class="b w" onclick="rev()">Show answer</button>`}
- <button class="b s w" onclick="go('home')">End session</button>
+ <div class="row" style="margin-top:8px"><button class="b s" onclick="back()">‹ Previous</button><button class="b s" onclick="skip()">Skip ›</button><button class="b s" onclick="togImp()">${c.imp?'★':'☆'} Important</button></div><small>Swipe left for previous, right to skip.</small>
+ <button class="b s w" onclick="pause()">Pause and leave</button>
  ${hintOn&&c.h&&!shown?`<div class="sheet" onclick="hintOn=false;show()"><b>Hint</b><div>${fmt(c.h)}</div><small>Tap to close</small></div>`:''}`}
 function rev(){if(!shown){shown=true;show()}}
 addEventListener('keydown',e=>{if(tab!='study'||!Q.length)return;if(e.key==' '||e.key=='Enter'){e.preventDefault();rev()}else if(shown&&'1234'.includes(e.key))rate(+e.key)});
@@ -94,9 +102,9 @@ async function backup(){const ks=(await p(st('kv').getAllKeys())).filter(x=>/^sn
  <div class="card"><b>Reviews per day limit</b><br><small>The most overdue cards come first. 0 means no limit.</small><input type="number" min="0" value="${maxrev}" onchange="maxrev=+this.value;put('kv',maxrev,'maxrev')"></div>`}
 /* ---------- sync decks from GitHub (decks/*.xlsx: file = subject, sheet = deck) ---------- */
 function parseSheet(r){const H=(r[0]||[]).map(x=>String(x||'').trim()),f=re=>H.findIndex(x=>re.test(x)),
- I={n:f(/^(s\.?\s*no|sr|serial|no\.?$)/i),q:f(/^(q|question|what)/i),h:f(/^hint/i),a:f(/^(a|ans)/i),x:f(/^(expl|long|detail)/i),r:f(/^ref/i),d:f(/^date/i)};
+ I={n:f(/^(s\.?\s*no|sr|serial|no\.?$)/i),q:f(/^(q|question|what)/i),h:f(/^hint/i),a:f(/^(a|ans)/i),x:f(/^(expl|long|detail)/i),r:f(/^ref/i),d:f(/^date/i),m:f(/^(mnem|trick)/i),s:f(/^(head|section|group)/i)};
  if(I.n<0||I.q<0||I.a<0)return null;const g=(x,i)=>i<0?'':String(x[i]??'').trim();
- return r.slice(1).map(x=>{const p=pdate(I.d<0?'':x[I.d]);return{n:parseInt(x[I.n]),q:g(x,I.q),a:g(x,I.a),h:g(x,I.h),x:g(x,I.x),r:g(x,I.r),dt:p.k,bd:p.bad||0}}).filter(x=>x.n>0&&x.q&&x.a)}
+ return r.slice(1).map(x=>{const p=pdate(I.d<0?'':x[I.d]);return{n:parseInt(x[I.n]),q:g(x,I.q),a:g(x,I.a),h:g(x,I.h),x:g(x,I.x),r:g(x,I.r),m:g(x,I.m),s:g(x,I.s),dt:p.k,bd:p.bad||0}}).filter(x=>x.n>0&&x.q&&x.a)}
 function pdate(v){if(v==null||v==='')return{k:0};let d,m,y;
  if(typeof v=='number'){const t=new Date(Math.round((v-25569)*864e5));d=t.getUTCDate();m=t.getUTCMonth()+1;y=t.getUTCFullYear()}
  else{const s=String(v).trim().match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/);if(!s)return{k:0,bad:1};d=+s[1];m=+s[2];y=+s[3]}
@@ -110,8 +118,8 @@ async function sync(){syncMsg='Syncing…';if(tab=='home')home();
    if(!subjects.includes(subj))subjects.push(subj);
    for(const sh of wb.SheetNames){const rows=parseSheet(XLSX.utils.sheet_to_json(wb.Sheets[sh],{header:1,blankrows:false}));
     if(!rows){bad++;badSh.add(subj+'|'+sh);continue}
-    for(const x of rows){const id=hid(subj+'|'+sh,'#'+x.n);if(seen.has(id)){bad++;continue}seen.add(id);const c=ex.get(id),d={ch:sh,q:x.q,a:x.a,h:x.h,x:x.x,r:x.r,dt:x.dt};nd+=x.bd;
-     if(c){if(c.gone||Object.keys(d).some(k=>c[k]!==d[k])){Object.assign(c,d,{gone:false,upd:Date.now()});w.push(c);u++}}
+    for(const x of rows){const id=hid(subj+'|'+sh,'#'+x.n);if(seen.has(id)){bad++;continue}seen.add(id);const c=ex.get(id),d={ch:sh,q:x.q,a:x.a,h:x.h,x:x.x,r:x.r,m:x.m,sec:x.s,dt:x.dt};nd+=x.bd;
+     if(c){if(c.gone||Object.keys(d).some(k=>(c[k]||'')!==(d[k]||''))){const o={};['q','a','h','x','r','m'].forEach(k=>{if((c[k]||'')!==(d[k]||''))o[k]=c[k]||''});if(Object.keys(o).length){(c.hist=c.hist||[]).push({d:day(),o});c.mod=day()}Object.assign(c,d,{gone:false,upd:Date.now()});w.push(c);u++}}
      else{const k={id,src:'x',subj,sno:x.n,...d,seq:x.n,ease:2.5,iv:0,reps:0,due:0,lapses:0,first:null,last:null,upd:Date.now()};cards.push(k);w.push(k);n++}}}}
   for(const c of cards)if(c.src=='x'&&!seen.has(c.id)&&!c.gone&&!badSh.has(c.subj+'|'+c.ch)){c.gone=true;c.upd=Date.now();w.push(c)}
   subjects=subjects.filter(s=>files.includes(s)||cards.some(c=>!c.gone&&c.subj==s));if(!subjects.length)subjects=[C.SUBJECT];
@@ -127,8 +135,20 @@ async function exportHist(){const m=new Map(cards.map(c=>[c.id,c])),N=['','Again
  rows=(await all('log')).map(l=>{const c=m.get(l.id)||{};return[new Date(l.d*864e5).toISOString().slice(0,10).split('-').reverse().join('-'),l.s||c.subj,l.h||c.ch,l.n??c.sno,N[l.r]].map(q).join(',')}),
  f=new File(['Date,Subject,Deck,S.No,Rating\n'+rows.join('\n')],`${C.DB}-history.csv`,{type:'text/csv'});
  if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f]})}catch(e){}}else{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click()}}
+const COL={w:c=>c.lapses>=(C.WEAK_LAPSES||2),d:c=>c.lh&&day()-c.lh<=7,i:c=>c.imp};
+function shufQ(){if(shuf)for(let i=Q.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[Q[i],Q[j]]=[Q[j],Q[i]]}}
+function coll(k){Q=cards.filter(c=>!c.gone&&c.subj==cur&&COL[k](c));prac=true;smode='c';undo=null;shufQ();shown=hintOn=xOn=false;tab='study';show()}
+async function togImp(){const c=Q[0];if(!c)return;c.imp=!c.imp;c.upd=Date.now();await put('cards',c);show()}
+function skip(){if(Q.length>1){Q.push(Q.shift());shown=hintOn=xOn=false;show()}}
+async function back(){if(!undo)return;const{c,snap,k}=undo;undo=null;const i=Q.indexOf(c);if(i>=0)Q.splice(i,1);
+ if(snap){for(const x of Object.keys(c))if(!(x in snap))delete c[x];Object.assign(c,snap);await put('cards',c);if(k!=null)await del('log',k)}
+ Q.unshift(c);shown=hintOn=xOn=false;show()}
+async function pause(){pz={ids:Q.map(c=>c.id),p:prac,m:smode,d:day()};await put('kv',pz,'pause');go('home')}
+function resume(){const t=day(),m=new Map(cards.map(c=>[c.id,c]));Q=pz.ids.map(i=>m.get(i)).filter(c=>c&&!c.gone&&(pz.p||c.first==null||c.due<=t));prac=pz.p;smode=pz.m;undo=null;shown=hintOn=xOn=false;tab='study';show()}
+let tx0=0;addEventListener('touchstart',e=>{tx0=e.touches[0].clientX},{passive:true});
+addEventListener('touchend',e=>{if(tab!='study')return;const d=e.changedTouches[0].clientX-tx0;if(d>80)skip();else if(d<-80)back()},{passive:true});
 async function setRev(v){const d=v?Math.round(Date.parse(v+'T00:00:00Z')/864e5):0;if(d&&d<=day()){alert('Pick a future date.');backup();return}revD=d;await put('kv',d,'revD')}
 /* ---------- start ---------- */
-(async()=>{await open();cards=await all('cards');subjects=await getkv('subjects')||[C.SUBJECT];cur=await getkv('cur')||subjects[0];npd=await getkv('npd')??C.NEW_PER_DAY;lastbk=await getkv('lastbk');revD=await getkv('revD')||0;maxrev=await getkv('maxrev')??C.MAX_REVIEWS;hard=await getkv('hard')||[];shuf=!!await getkv('shuf');
+(async()=>{await open();cards=await all('cards');subjects=await getkv('subjects')||[C.SUBJECT];cur=await getkv('cur')||subjects[0];npd=await getkv('npd')??C.NEW_PER_DAY;lastbk=await getkv('lastbk');revD=await getkv('revD')||0;maxrev=await getkv('maxrev')??C.MAX_REVIEWS;hard=await getkv('hard')||[];pz=await getkv('pause');if(pz&&pz.d!=day())pz=null;shuf=!!await getkv('shuf');
  (await all('log')).forEach(l=>days.add(l.d));navigator.storage?.persist?.();await snap();go('home');if(navigator.onLine)sync();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();
