@@ -6,7 +6,7 @@ const tm=n=>Math.max(1,Math.round(n*(C.SEC_PER_CARD||20)/60))+' min';
 const lbl=d=>d>=30?Math.round(d/30)+'mo':d+'d';
 const hid=(s,q)=>{const t=s+'|'+q.toLowerCase().replace(/\s+/g,' ').trim();let a=5381,b=52711;for(const c of t){a=(a*33^c.charCodeAt(0))>>>0;b=(b*31+c.charCodeAt(0))>>>0}return a.toString(36)+b.toString(36)};
 /* ---------- storage (IndexedDB) ---------- */
-let secf='',undo=null,pz=null,smode='a',hard=[],shuf=false,revD=0,maxrev=100,prac=false,hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
+let ssz=0,secf='',undo=null,pz=null,smode='a',hard=[],shuf=false,revD=0,maxrev=100,prac=false,hintOn=false,xOn=false,syncMsg='',db,cards=[],subjects=[],cur,npd,lastbk,days=new Set(),Q=[],shown=false,tab='home',PL=[],chf='';
 const open=()=>new Promise((res,rej)=>{const r=indexedDB.open(C.DB,1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('cards',{keyPath:'id'});d.createObjectStore('log',{autoIncrement:true});d.createObjectStore('kv')};r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error)});
 const st=(s,m='readonly')=>db.transaction(s,m).objectStore(s);
 const p=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
@@ -19,8 +19,8 @@ function next(c,r){let{ease,iv,reps}=c;
  else if(reps==1)iv=[0,0,2,4,6][r];
  else iv=Math.max(c.iv+1,Math.round(iv*(r==2?1.2:r==3?ease:ease*1.3)));
  return{ease:Math.max(1.3,ease+(r==2?-.15:r==4?.15:0)),iv,reps:reps+1}}
-function plan(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur),left=build('').length,done=s.filter(c=>c.last===t&&c.due>t).length,total=left+done,sec=C.SEC_PER_CARD||20,size=Math.min(Math.floor(240/sec),total>100?12:10);
- return{left,total,done,size,micro:total>(C.MICRO_ABOVE||50),n:Math.ceil(total/size),x:Math.floor(done/size)+1}}
+function plan(){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur),left=build('').length,done=s.filter(c=>c.last===t&&c.due>t).length,total=left+done,sec=C.SEC_PER_CARD||20,size=ssz>0?ssz:Math.min(Math.floor(240/sec),total>100?12:10);
+ return{left,total,done,size,micro:ssz>0?total>ssz:total>(C.MICRO_ABOVE||50),n:Math.ceil(total/size),x:Math.floor(done/size)+1}}
 function gap(c,r){const n=next(c,r);if(n.iv>1&&hard.includes(c.subj+'|'+c.ch))n.iv=Math.max(1,Math.round(n.iv*(C.PRIORITY_FACTOR||.6)));return n}
 function cap(t,iv,id){let d=t+iv;if(revD>t&&d>revD)d=Math.max(t+1,revD-parseInt(id.slice(-2),36)%7);return d}
 function build(d){const t=day(),s=cards.filter(c=>!c.gone&&c.subj==cur&&(!d||c.ch==d&&(!secf||c.sec==secf)));
@@ -97,6 +97,7 @@ async function backup(){const ks=(await p(st('kv').getAllKeys())).filter(x=>/^sn
  <div class="card"><b>Restore from a backup file</b><select id="rm"><option value="merge">Merge (keeps the newer version of each card)</option><option value="replace">Replace everything on this device</option></select><input type="file" accept=".json" onchange="restoreFile(this.files[0])"></div>
  <div class="card"><b>Automatic daily snapshots</b><br><small>Kept on this device for 7 days. Use them to undo mistakes. They do not survive clearing browser data, so keep backup files too.</small>${ks.map(k=>`<div class="row" style="margin-top:6px"><span>${new Date(+k.slice(5)*864e5+432e5).toDateString()}</span><button class="b s" style="flex:0" onclick="restoreSnap('${k}')">Restore</button></div>`).join('')}</div>
  <div class="card"><b>Review history</b><br><small>Every rating is saved with the date, deck and S.No, and is included in your backup file. Download it as a CSV for Excel.</small><button class="b s w" onclick="exportHist()">Download history (CSV)</button></div>
+ <div class="card"><b>Cards per micro-session</b><br><small>Today's schedule is split into sessions of this size. Automatic splits only when there are more than 50 cards, into sessions of about 3 to 4 minutes.</small><select onchange="ssz=+this.value;put('kv',ssz,'ssz')">${[[0,'Automatic'],[3,'3 cards'],[5,'5 cards'],[7,'7 cards'],[10,'10 cards'],[12,'12 cards'],[15,'15 cards']].map(([v,l])=>`<option value="${v}" ${v==ssz?'selected':''}>${l}</option>`).join('')}</select></div>
  <div class="card"><b>New cards per day</b><input type="number" min="0" value="${npd}" onchange="npd=+this.value;put('kv',npd,'npd')"></div>
  <div class="card"><b>First revision date</b><br><small>No card will be scheduled after this date. Choose a date earlier than your exam.</small><input type="date" value="${revD?new Date(revD*864e5).toISOString().slice(0,10):''}" onchange="setRev(this.value)"></div>
  <div class="card"><b>Reviews per day limit</b><br><small>The most overdue cards come first. 0 means no limit.</small><input type="number" min="0" value="${maxrev}" onchange="maxrev=+this.value;put('kv',maxrev,'maxrev')"></div>`}
@@ -149,6 +150,6 @@ let tx0=0;addEventListener('touchstart',e=>{tx0=e.touches[0].clientX},{passive:t
 addEventListener('touchend',e=>{if(tab!='study')return;const d=e.changedTouches[0].clientX-tx0;if(d>80)skip();else if(d<-80)back()},{passive:true});
 async function setRev(v){const d=v?Math.round(Date.parse(v+'T00:00:00Z')/864e5):0;if(d&&d<=day()){alert('Pick a future date.');backup();return}revD=d;await put('kv',d,'revD')}
 /* ---------- start ---------- */
-(async()=>{await open();cards=await all('cards');subjects=await getkv('subjects')||[C.SUBJECT];cur=await getkv('cur')||subjects[0];npd=await getkv('npd')??C.NEW_PER_DAY;lastbk=await getkv('lastbk');revD=await getkv('revD')||0;maxrev=await getkv('maxrev')??C.MAX_REVIEWS;hard=await getkv('hard')||[];pz=await getkv('pause');if(pz&&pz.d!=day())pz=null;shuf=!!await getkv('shuf');
+(async()=>{await open();cards=await all('cards');subjects=await getkv('subjects')||[C.SUBJECT];cur=await getkv('cur')||subjects[0];npd=await getkv('npd')??C.NEW_PER_DAY;lastbk=await getkv('lastbk');revD=await getkv('revD')||0;maxrev=await getkv('maxrev')??C.MAX_REVIEWS;hard=await getkv('hard')||[];ssz=await getkv('ssz')||0;pz=await getkv('pause');if(pz&&pz.d!=day())pz=null;shuf=!!await getkv('shuf');
  (await all('log')).forEach(l=>days.add(l.d));navigator.storage?.persist?.();await snap();go('home');if(navigator.onLine)sync();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();
